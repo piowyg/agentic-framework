@@ -393,6 +393,57 @@ describe('the gate after a task', () => {
     expect(last!.prompt).not.toMatch(/More tasks of the group follow yours/);
   });
 
+  it('a criterion a later task also lists is not the earlier task’s to finish: its tests stay out of that gate', async () => {
+    const sharedTasks = `groups:
+  - id: g1
+    repo: .
+    rationale: r
+    estimate: { prod: 50, tests: 50 }
+    tasks:
+      - { id: t1, title: open, tier: standard, acceptance: [AC-1, AC-2] }
+      - { id: t2, title: close, tier: standard, acceptance: [AC-2] }
+`;
+    const { run, calls } = setup({
+      tasks: sharedTasks,
+      command: COMMAND,
+      script: { 'write-tests': twoTests, implement: (request) => done({ [request.task === 't1' ? 'impl1.txt' : 'impl2.txt']: 'x' }) },
+    });
+    const state = await run();
+    expect(state.status).toBe('done');
+    expect(calls('implement').map((call) => call.task)).toEqual(['t1', 't2']);
+    const [first] = calls('implement');
+    expect(first!.prompt).toMatch(/More tasks of the group follow yours[\s\S]*- `AC-1 opens` \(CartTest\.java\)/);
+    expect(first!.prompt).not.toMatch(/`AC-2 closes` \(CartTest/);
+  });
+
+  it('a test fixed for a criterion a later task shares goes through the red gate, though an earlier task listed it', async () => {
+    const sharedTasks = `groups:
+  - id: g1
+    repo: .
+    rationale: r
+    estimate: { prod: 50, tests: 50 }
+    tasks:
+      - { id: t1, title: open, tier: standard, acceptance: [AC-1, AC-2] }
+      - { id: t2, title: close, tier: standard, acceptance: [AC-2] }
+`;
+    // `AC-2 closes` also passes once its test is weakened: a fix green without t2's code
+    const command = COMMAND.replace(`report_case 'AC-2 closes' impl2.txt`, `report_case 'AC-2 closes' "$(grep -q weak CartTest.java && echo CartTest.java || echo impl2.txt)"`);
+    const fixed = (content: string): FakeReply => ({ ...twoTests, report: { ...twoTests.report, test_issue: { verdict: 'fixed', reason: 'r' } }, commit: { 'CartTest.java': content } });
+    const issue: FakeReply = { report: { status: 'test_issue', summary: 's', issue: 'AC-2 test is wrong', tests_added: [] } };
+    const { run, calls } = setup({
+      tasks: sharedTasks,
+      command,
+      script: {
+        'write-tests': (_request, call) => [twoTests, fixed('// weak\n'), fixed('// AC-2 closes, fixed\n')][call - 1]!,
+        implement: (request, call) => (request.task === 't1' ? done({ 'impl1.txt': 'x' }) : call === 2 ? issue : done({ 'impl2.txt': 'x' })),
+      },
+    });
+    const state = await run();
+    expect(state.status).toBe('done');
+    // the weakened test passed on the code before t2: sent back to its author
+    expect(calls('write-tests')).toHaveLength(3);
+  });
+
   it('a task whose tests still fail goes back to its implementer', async () => {
     const { run, calls } = tasksSetup((request, call) => (request.task === 't1' && call === 1 ? done({ 'other.txt': 'x' }) : done({ [request.task === 't1' ? 'impl1.txt' : 'impl2.txt']: 'x' })));
     expect((await run()).status).toBe('done');
