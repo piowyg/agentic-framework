@@ -69,10 +69,15 @@ export class GroupTests {
     return this.written && task !== this.group.tasks.at(-1);
   }
 
-  /** Criteria of the tasks done so far. */
-  private implementedAcceptance(): string[] {
+  /**
+   * Criteria every task of the group that lists them has implemented, `current` counted as done: one a pending task
+   * also lists stays open, its tests that task's to make pass.
+   */
+  private completedAcceptance(current?: Task): string[] {
     const { group, groupState } = this;
-    return group.tasks.filter((other) => isImplemented(groupState.tasks[other.id])).flatMap((other) => other.acceptance);
+    const done = (task: Task) => task === current || isImplemented(groupState.tasks[task.id]);
+    const listed = [...new Set(group.tasks.flatMap((task) => task.acceptance))];
+    return listed.filter((id) => group.tasks.every((task) => !task.acceptance.includes(id) || done(task)));
   }
 
   async write(): Promise<void> {
@@ -91,7 +96,7 @@ export class GroupTests {
   async answer(task: Task, issue: string, since: string): Promise<{ verdict: 'fixed' | 'upheld'; reason: string }> {
     const { groupState } = this;
     const tests = groupState.write_tests!;
-    const implemented = new Set(this.implementedAcceptance());
+    const implemented = new Set(this.completedAcceptance());
     const message = [
       `The implementer of task ${task.id} (${task.title}) reports that one of your tests is wrong:`,
       '',
@@ -123,7 +128,7 @@ export class GroupTests {
    */
   taskControl(task: Task): { note: string; verify(head: string, logPath: (log: string) => string): Promise<string | undefined> } {
     const { flow, work, group, groupState } = this;
-    const covered = new Set([...this.implementedAcceptance(), ...task.acceptance]);
+    const covered = new Set(this.completedAcceptance(task));
     const target = groupState.write_tests!.report.tests.filter((test) => test.ac.every((id) => covered.has(id)));
     const later = group.tasks.slice(group.tasks.indexOf(task) + 1).filter((other) => !isImplemented(groupState.tasks[other.id]));
     const note = [
